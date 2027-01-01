@@ -5,9 +5,9 @@ note Animated README banner: 16 frames, 1920x680, raw RGB24 on stdout.
 
 text t_omega "WebGPU"
 text t_blood ".blood"
-text t_tag "LLM kernels for WebGPU, compiled by "
+text t_tag "A language model in your browser, compiled by "
 text t_omg "Omega."
-text t_pure "13 WGSL shaders"
+text t_pure "runs on your own GPU"
 text t_plat "WEBGPU · WGSL"
 
 fn main to int

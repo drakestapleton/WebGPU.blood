@@ -1,0 +1,37 @@
+note SPDX-License-Identifier: MIT
+note Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
+note The model's GPU programs in WGSL. The page joins sHead, one weight reader and one kernel. Each text ends with ~.
+note g(c, j) reads weights 64c + 4j to 64c + 4j + 3 of a tensor, whatever its type.
+
+text sHead "struct S { n: u32, pos: u32, dim: u32, heads: u32, kv: u32, ctx: u32, eps: f32, z: u32 };\nstruct P { rows: u32, cols: u32, mode: u32, z: u32 };\n@group(0) @binding(0) var<uniform> s: S;\n@group(0) @binding(1) var<uniform> p: P;\n~"
+
+text sF32 "@group(0) @binding(2) var<storage, read> w: array<u32>;\nfn g(c: u32, j: u32) -> vec4f {\n  let i = c * 64u + j * 4u;\n  return bitcast<vec4f>(vec4u(w[i], w[i + 1u], w[i + 2u], w[i + 3u]));\n}\n~"
+
+text sF16 "@group(0) @binding(2) var<storage, read> w: array<u32>;\nfn g(c: u32, j: u32) -> vec4f {\n  let i = c * 32u + j * 2u;\n  return vec4f(unpack2x16float(w[i]), unpack2x16float(w[i + 1u]));\n}\n~"
+
+note 8-bit: blocks of 34 bytes, a half-precision scale and 32 signed bytes. Two blocks make 17 words.
+text sQ8 "@group(0) @binding(2) var<storage, read> w: array<u32>;\nfn g(c: u32, j: u32) -> vec4f {\n  let b = c * 17u;\n  let k = j & 7u;\n  var v: u32;\n  var m: f32;\n  if (j < 8u) {\n    v = (w[b + k] >> 16u) | (w[b + k + 1u] << 16u);\n    m = unpack2x16float(w[b]).x;\n  } else {\n    v = w[b + 9u + k];\n    m = unpack2x16float(w[b + 8u]).y;\n  }\n  return vec4f(bitcast<vec4i>(vec4u(v << 24u, v << 16u, v << 8u, v)) >> vec4u(24u)) * m;\n}\n~"
+
+note 4-bit, kind 0: blocks of 18 bytes, a scale and 32 half bytes that count from 8. Two blocks make 9 words.
+text sQ40 "@group(0) @binding(2) var<storage, read> w: array<u32>;\nfn g(c: u32, j: u32) -> vec4f {\n  let b = c * 9u;\n  let k = j & 3u;\n  var v: u32;\n  var m: f32;\n  if (j < 8u) {\n    v = (w[b + k] >> 16u) | (w[b + k + 1u] << 16u);\n    m = unpack2x16float(w[b]).x;\n  } else {\n    v = w[b + 5u + k];\n    m = unpack2x16float(w[b + 4u]).y;\n  }\n  v = v >> (j & 4u);\n  return (vec4f(vec4u(v, v >> 8u, v >> 16u, v >> 24u) & vec4u(15u)) - 8.0) * m;\n}\n~"
+
+note 4-bit, kind 1: blocks of 20 bytes, a scale, a lowest value and 32 half bytes
+text sQ41 "@group(0) @binding(2) var<storage, read> w: array<u32>;\nfn g(c: u32, j: u32) -> vec4f {\n  let b = c * 10u + (j >> 3u) * 5u;\n  let m = unpack2x16float(w[b]);\n  let v = w[b + 1u + (j & 3u)] >> (j & 4u);\n  return vec4f(vec4u(v, v >> 8u, v >> 16u, v >> 24u) & vec4u(15u)) * m.x + m.y;\n}\n~"
+
+note The numbers of each token
+text sEmbed "@group(0) @binding(3) var<storage, read> ids: array<u32>;\n@group(0) @binding(4) var<storage, read_write> y: array<vec4f>;\n@compute @workgroup_size(64)\nfn main(@builtin(global_invocation_id) i: vec3u) {\n  let m = p.cols / 4u;\n  let t = i.x / m;\n  let e = i.x % m;\n  if (t < s.n) { y[i.x] = g(ids[t] * (p.cols / 64u) + e / 16u, e % 16u); }\n}\n~"
+
+note Divide each row by its root mean square, then scale it. One workgroup per token.
+text sNorm "@group(0) @binding(3) var<storage, read> x: array<vec4f>;\n@group(0) @binding(4) var<storage, read_write> y: array<vec4f>;\nvar<workgroup> q: array<f32, 64>;\n@compute @workgroup_size(64)\nfn main(@builtin(local_invocation_index) l: u32, @builtin(workgroup_id) t: vec3u) {\n  let m = p.cols / 4u;\n  let o = t.x * m;\n  var a = 0.0;\n  for (var e = l; e < m; e += 64u) { a += dot(x[o + e], x[o + e]); }\n  q[l] = a;\n  workgroupBarrier();\n  a = 0.0;\n  for (var e = 0u; e < 64u; e++) { a += q[e]; }\n  let k = inverseSqrt(a / f32(p.cols) + s.eps);\n  for (var e = l; e < m; e += 64u) { y[o + e] = x[o + e] * k * g(e / 16u, e % 16u); }\n}\n~"
+
+note Matrix times each row. mode 0 writes, 1 adds, 2 writes into the cache at the token's place, 3 takes the last row only.
+text sMat "@group(0) @binding(3) var<storage, read> x: array<vec4f>;\n@group(0) @binding(4) var<storage, read_write> y: array<f32>;\n@compute @workgroup_size(64)\nfn main(@builtin(global_invocation_id) i: vec3u) {\n  if (i.x >= p.rows) { return; }\n  let n = p.cols / 64u;\n  let t = select(i.y, s.n - 1u, p.mode == 3u);\n  let o = t * p.cols / 4u;\n  let c0 = i.x * n;\n  var a = 0.0;\n  for (var c = 0u; c < n; c++) {\n    for (var j = 0u; j < 16u; j++) { a += dot(g(c0 + c, j), x[o + c * 16u + j]); }\n  }\n  let d = select(i.y, s.pos + i.y, p.mode == 2u) * p.rows + i.x;\n  if (p.mode == 1u) { y[d] += a; } else { y[d] = a; }\n}\n~"
+
+note Turn each pair of numbers by its token's angles. mode 2 works on the cache.
+text sRope "@group(0) @binding(2) var<storage, read_write> y: array<vec2f>;\n@group(0) @binding(3) var<storage, read> cs: array<vec2f>;\n@compute @workgroup_size(64)\nfn main(@builtin(global_invocation_id) i: vec3u) {\n  let m = p.cols / 2u;\n  let t = i.x / m;\n  if (t >= s.n) { return; }\n  let o = i.x + select(0u, s.pos * m, p.mode == 2u);\n  let r = cs[(s.pos + t) * 32u + (i.x % 32u)];\n  let v = y[o];\n  y[o] = vec2f(v.x * r.x - v.y * r.y, v.x * r.y + v.y * r.x);\n}\n~"
+
+note Attention: one workgroup per head and token. Its 64 members share out the earlier tokens.
+text sAttn "@group(0) @binding(2) var<storage, read> q: array<vec4f>;\n@group(0) @binding(3) var<storage, read> k: array<vec4f>;\n@group(0) @binding(4) var<storage, read> v: array<vec4f>;\n@group(0) @binding(5) var<storage, read_write> a: array<f32>;\n@group(0) @binding(6) var<storage, read_write> y: array<vec4f>;\nvar<workgroup> r: array<f32, 64>;\nvar<workgroup> z: array<vec4f, 64>;\n@compute @workgroup_size(64)\nfn main(@builtin(local_invocation_index) l: u32, @builtin(workgroup_id) id: vec3u) {\n  let h = id.x;\n  let m = s.pos + id.y + 1u;\n  let g = h / (s.heads / s.kv);\n  let qo = (id.y * s.heads + h) * 16u;\n  let ao = (id.y * s.heads + h) * s.ctx;\n  var top = -1e30;\n  for (var t = l; t < m; t += 64u) {\n    let o = (t * s.kv + g) * 16u;\n    var d = 0.0;\n    for (var e = 0u; e < 16u; e++) { d += dot(q[qo + e], k[o + e]); }\n    d *= 0.125;\n    a[ao + t] = d;\n    top = max(top, d);\n  }\n  r[l] = top;\n  workgroupBarrier();\n  for (var e = 0u; e < 64u; e++) { top = max(top, r[e]); }\n  workgroupBarrier();\n  var sum = 0.0;\n  for (var t = l; t < m; t += 64u) {\n    let d = exp(a[ao + t] - top);\n    a[ao + t] = d;\n    sum += d;\n  }\n  r[l] = sum;\n  workgroupBarrier();\n  storageBarrier();\n  sum = 0.0;\n  for (var e = 0u; e < 64u; e++) { sum += r[e]; }\n  let c = l % 16u;\n  var b = vec4f(0.0);\n  for (var t = l / 16u; t < m; t += 4u) { b += a[ao + t] * v[(t * s.kv + g) * 16u + c]; }\n  z[l] = b;\n  workgroupBarrier();\n  if (l < 16u) { y[qo + l] = (z[l] + z[l + 16u] + z[l + 32u] + z[l + 48u]) / sum; }\n}\n~"
+
+note The feed-forward gate: a becomes a / (1 + exp(-a)) * b
+text sGate "@group(0) @binding(2) var<storage, read_write> a: array<vec4f>;\n@group(0) @binding(3) var<storage, read> b: array<vec4f>;\n@compute @workgroup_size(64)\nfn main(@builtin(global_invocation_id) i: vec3u) {\n  if (i.x < s.n * p.cols / 4u) { a[i.x] = a[i.x] / (1.0 + exp(-a[i.x])) * b[i.x]; }\n}\n~"

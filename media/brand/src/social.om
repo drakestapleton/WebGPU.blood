@@ -5,9 +5,9 @@ note Social preview card: 1920x960, scaled to 1280x640 by the build.
 
 text t_omega "WebGPU"
 text t_blood ".blood"
-text t_tag "LLM kernels for WebGPU, compiled by "
+text t_tag "A language model in your browser, compiled by "
 text t_omg "Omega."
-text t_stats " 13 model kernels, written as WebGPU shaders "
+text t_stats " The Omega engine is one 51 KB file "
 
 fn main to int
   load_bits

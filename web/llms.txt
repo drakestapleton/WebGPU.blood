@@ -1,0 +1,10 @@
+# WebGPU.blood
+
+A language model that runs on the visitor's own GPU inside the browser. There is no server to call: drive the page itself.
+
+- Load a model and ask in one step: open `/?model=q8&q=Your+question`. `model` is `q8`, `q4`, `f16` or the address of a GGUF file of the SmolLM2 family.
+- From a script in the page, wait for `window.blood`, then:
+  `for await (const text of blood.chat([{role:'user',content:'Hello'}], {maxTokens:200, temperature:0})) ...`
+  `blood.stats` holds the token counts, the times in milliseconds and why the answer ended.
+- As a library: `import {Blood} from './blood.js'; const b = await Blood.load('q8');`
+- Errors are plain sentences, thrown as `Error`, and shown in the page.

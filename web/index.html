@@ -1,0 +1,46 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: MIT. Copyright (c) 2026 Drake Stapleton -->
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>WebGPU.blood chat</title>
+<meta name="description" content="A language model that runs on your own GPU, inside this page.">
+<style>
+:root{color-scheme:light dark;--b:#f7f6f4;--f:#1b1b1d;--m:#6b6a70;--c:#fff;--l:#dddbd6;--r:#c4161c}
+@media(prefers-color-scheme:dark){:root{--b:#121214;--f:#ececee;--m:#9a99a1;--c:#1c1c20;--l:#34343a;--r:#ff4b4f}}
+*{box-sizing:border-box}body{margin:0;height:100dvh;display:flex;flex-direction:column;background:var(--b);color:var(--f);font:16px/1.55 system-ui,sans-serif}
+header,form,main{width:100%;max-width:760px;margin:0 auto;padding:16px}header{display:flex;gap:12px;align-items:baseline}
+h1{font-size:18px;margin:0}h1 b{color:var(--r)}#s{color:var(--m);font-size:13px;margin-left:auto}
+main{flex:1;overflow:auto}.t{white-space:pre-wrap;overflow-wrap:anywhere;padding:10px 14px;border-radius:12px;margin:0 0 12px;max-width:85%;width:fit-content}
+.u{background:var(--r);color:#fff;margin-left:auto}@media(prefers-color-scheme:dark){.u{background:#a81a1f}}.a{background:var(--c);border:1px solid var(--l)}
+form{display:flex;gap:8px}textarea{flex:1;resize:none;font:inherit;color:inherit;background:var(--c);border:1px solid var(--l);border-radius:12px;padding:10px 14px}
+button{font:inherit;font-weight:600;border:0;border-radius:12px;padding:0 20px;background:var(--r);color:#fff}@media(prefers-color-scheme:dark){button{background:#a81a1f}}
+select,#o button,#o label{font:inherit;color:inherit;background:var(--c);border:1px solid var(--l);border-radius:12px;padding:8px 12px;cursor:pointer}#o{display:flex;flex-wrap:wrap;gap:8px;align-items:center}#o button{background:var(--r);border-color:var(--r);color:#fff;font-weight:600}#o input{position:absolute;opacity:0;width:1px;height:1px}#o label:focus-within{outline:2px solid var(--r);outline-offset:2px}#o p{flex-basis:100%;margin:0 0 8px}progress{width:100%;accent-color:var(--r)}[hidden]{display:none!important}
+button:disabled{opacity:.5}@media(prefers-color-scheme:dark){#o button{background:#a81a1f;border-color:#a81a1f}}
+:focus-visible{outline:2px solid var(--r);outline-offset:2px}
+</style></head><body>
+<header><h1><span id="n">WebGPU</span> <b>.blood</b></h1><span id="s" role="status">No model loaded</span></header>
+<main id="m"><div id="o"><p>A language model that runs on your own GPU, inside this page. Your words stay on this computer. The model is downloaded once and kept by your browser.</p>
+<select id="k" aria-label="Model"><option value="q8">SmolLM2 135M, 8-bit (145 MB)</option><option value="q4">SmolLM2 135M, 4-bit (92 MB)</option><option value="f16">SmolLM2 135M, 16-bit (271 MB)</option></select>
+<button id="l" type="button">Load model</button><label>Use my own GGUF file<input id="i" type="file" accept=".gguf"></label><progress id="p" max="1" value="0" aria-label="Loading" hidden></progress></div>
+<div id="t" aria-live="polite"></div></main>
+<form id="f"><textarea id="q" rows="2" aria-label="Message" placeholder="Load a model first" disabled></textarea><button id="b" disabled>Send</button></form>
+<!-- For programs: open ?model=q8&q=Your+question to load and ask in one step, or use window.blood once it is set:
+     for await (const text of blood.chat([{role:'user',content:'Hello'}],{maxTokens:200})) ... See llms.txt. -->
+<script type="module">
+import {Blood} from './blood.js';
+const $=i=>document.getElementById(i),log=[],ask=new URLSearchParams(location.search);let stop;
+const add=(c,t)=>{const d=document.createElement('div');d.className='t '+c;d.textContent=t;$('t').append(d);$('m').scrollTop=1e9;return d};
+const load=async(from,name)=>{$('l').disabled=$('i').disabled=$('k').disabled=true;$('p').hidden=false;$('s').textContent='Loading';
+try{window.blood=await Blood.load(from,{progress:p=>{$('p').value=p;$('s').textContent='Loading '+Math.floor(p*100)+'%'}});
+$('o').hidden=true;$('n').textContent=name;$('s').textContent='Ready';$('q').disabled=$('b').disabled=false;$('q').placeholder='Ask something';$('q').focus();return true}
+catch(x){$('s').textContent='Not loaded';add('a',x.message);$('l').disabled=$('i').disabled=$('k').disabled=false;$('p').hidden=true;return false}};
+$('l').onclick=()=>load($('k').value,'SmolLM2');$('i').onchange=()=>{const f=$('i').files[0];$('i').value='';if(f)load(f,f.name.replace(/\.gguf$/i,''))};
+$('q').onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();$('f').requestSubmit()}};
+$('f').onsubmit=async e=>{e.preventDefault();if(stop){stop.abort();return}
+const q=$('q').value.trim();if(!q||!window.blood)return;$('q').value='';add('u',q);log.push({role:'user',content:q});
+const d=add('a','');let t='';stop=new AbortController();$('b').textContent='Stop';$('s').textContent='Reading';
+try{for await(const c of blood.chat(log,{signal:stop.signal})){t+=c;d.textContent=t;const s=blood.stats;if(s.tokens>4)$('s').textContent=((s.tokens-1)/s.restMs*1e3).toFixed(0)+' words or pieces per second';$('m').scrollTop=1e9}
+if(blood.stats.tokens<5)$('s').textContent='Ready'}
+catch(x){d.textContent=t+(t?'\n\n':'')+x.message;$('s').textContent='Stopped'}
+log.push({role:'assistant',content:t});stop=null;$('b').textContent='Send';$('q').focus()};
+if(ask.has('model')&&await load(ask.get('model'),'SmolLM2')&&ask.get('q')){$('q').value=ask.get('q');$('f').requestSubmit()}
+</script></body></html>

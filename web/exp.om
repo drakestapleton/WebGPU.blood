@@ -1,0 +1,18 @@
+note SPDX-License-Identifier: MIT
+note Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
+note The browser format takes fractions by their bits. Here that means:
+note   0x3ff71547652b82fe is 1.4426950408889634
+note   0x3fe62e42fefa39ef is 0.6931471805599453
+note   0x3ff0000000000000 is 1.0
+note exp for x in about -700 to 700
+fn ePow x f64 to f64
+k = long mul x bitcast f64 ulong 0x3ff71547652b82fe
+r = sub x mul f64 k bitcast f64 ulong 0x3fe62e42fefa39ef
+t = bitcast f64 ulong 0x3ff0000000000000
+s = bitcast f64 ulong 0x3ff0000000000000
+for i ulong 18
+t = div mul t r f64 add i 1
+s = add s t
+end
+ret mul s bitcast f64 ulong shl ulong add k 1023 52
+end

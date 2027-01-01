@@ -1,0 +1,461 @@
+note SPDX-License-Identifier: MIT
+note Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
+note The browser format takes fractions by their bits. Here that means:
+note   0x00000000 is 0.0
+note   0x3ca0000000000000 is 0.00000000000000011102230246251565
+note   0x0000000000000000 is 0.0
+note   0xc2a00000 is -80.0
+note   0x3f800000 is 1.0
+note The SmolLM tokenizer (single digits, GPT-2's word rule, byte pairs merged lowest rank first) and the choice of the next token.
+
+global ctIn uchar 1048576
+global ctIds uint 1048576
+global ctN ulong 1
+global ctCp ulong 1
+global ctSize ulong 1
+global ctRng uint 8192
+global ctCnt ulong 2
+global ctByte uint 256
+global ctTok uint 1048576
+global ctNext uint 1048576
+global ctPrev uint 1048576
+global ctHeap ulong 4194304
+global ctHeapN ulong 1
+
+note After mOpen: unpack the letter tables and find the token of each single byte.
+fn ctInit to void
+for k ulong 2
+n = len ucLet
+if eq k 1
+n = len ucNum
+end
+put ctCnt k div n 12
+for i ulong div n 6 bound 4096
+v = ulong 0
+for j ulong 6
+p = add mul i 6 j
+c = ulong 0
+if eq k 0
+c = ulong get ucLet p
+else
+c = ulong get ucNum p
+end
+if ge c 97
+c = sub c 39
+end
+v = add mul v 16 sub c 48
+end
+put ctRng add mul k 4096 i uint v
+end
+end
+for b ulong 256
+put vRaw get vEnd 0 uchar b
+put ctByte b uint vFind get vEnd 0 1
+end
+end
+
+note Read the character at p: its number goes to ctCp, its length to ctSize. A stray byte counts as one symbol.
+fn ctChar p ulong e ulong to void
+c = ulong get ctIn p
+n = ulong 1
+v = c
+if ge c 0xf0
+n = 4
+v = and c 7
+else
+if ge c 0xe0
+n = 3
+v = and c 15
+else
+if ge c 0xc0
+n = 2
+v = and c 31
+else
+if ge c 0x80
+v = 0xfffd
+end
+end
+end
+end
+if gt add p n e
+n = 1
+v = 0xfffd
+end
+for i ulong sub n 1 bound 3
+d = ulong get ctIn add add p i 1
+if ne and d 0xc0 0x80
+put ctCp 0 0xfffd
+put ctSize 0 1
+ret
+end
+v = or shl v 6 and d 63
+end
+put ctCp 0 v
+put ctSize 0 n
+end
+
+note Is c in the letters (k 0) or the numbers (k 1)?
+fn ctIn2 c ulong k ulong to bool
+lo = ulong 0
+hi = ulong get ctCnt k
+base = mul k 4096
+while lt lo hi bound 40
+m = div add lo hi 2
+j = add base mul m 2
+if gt ulong get ctRng j c
+hi = m
+else
+if lt ulong get ctRng add j 1 c
+lo = add m 1
+else
+ret true
+end
+end
+end
+ret false
+end
+
+fn ctIsSpace c ulong to bool
+if or and ge c 9 le c 13 or eq c 32 or eq c 133 eq c 160
+ret true
+end
+if lt c 5760
+ret false
+end
+ret or or eq c 5760 and ge c 8192 le c 8202 or or eq c 8232 eq c 8233 or eq c 8239 or eq c 8287 eq c 12288
+end
+
+note 0 symbol, 1 letter, 2 number, 3 space
+fn ctClass c ulong to ulong
+if ctIsSpace c
+ret 3
+end
+if ctIn2 c 0
+ret 1
+end
+if ctIn2 c 1
+ret 2
+end
+ret 0
+end
+
+fn ctPush id ulong to void
+n = get ctN 0
+if ge n 1048576
+gBad 9
+ret
+end
+put ctIds n uint id
+put ctN 0 add n 1
+end
+
+fn ctHeapAdd k ulong to void
+n = get ctHeapN 0
+if ge n 4194304
+gBad 9
+ret
+end
+i = n
+while gt i 0 bound 64
+u = div sub i 1 2
+if le get ctHeap u k
+break
+end
+put ctHeap i get ctHeap u
+i = u
+end
+put ctHeap i k
+put ctHeapN 0 add n 1
+end
+
+fn ctHeapTake to ulong
+n = sub get ctHeapN 0 1
+top = get ctHeap 0
+k = get ctHeap n
+put ctHeapN 0 n
+i = ulong 0
+while lt add mul i 2 1 n bound 64
+c = add mul i 2 1
+if and lt add c 1 n lt get ctHeap add c 1 get ctHeap c
+c = add c 1
+end
+if le k get ctHeap c
+break
+end
+put ctHeap i get ctHeap c
+i = c
+end
+put ctHeap i k
+ret top
+end
+
+note Put the pair that starts at i on the heap, if the two may merge. n marks the end of the list.
+fn ctTry i ulong n ulong to void
+j = ulong get ctNext i
+if ge j n
+ret
+end
+s = vSlot ulong get ctTok i ulong get ctTok j
+if ne get vPairK s 0
+ctHeapAdd or shl ulong get vPairR s 32 i
+end
+end
+
+note One word: bytes p to e of ctIn
+fn ctWord p ulong e ulong to void
+n = sub e p
+if eq n 0
+ret
+end
+note A byte the vocabulary lacks is left out, as the original tokenizer does.
+n = ulong 0
+for j ulong sub e p bound 1000000000
+id = get ctByte ulong get ctIn add p j
+if ne id 0xffffffff
+put ctTok n id
+put ctNext n uint add n 1
+put ctPrev n uint n
+if gt n 0
+put ctPrev n uint sub n 1
+end
+n = add n 1
+end
+end
+put ctHeapN 0 0
+for i ulong n bound 1000000000
+ctTry i n
+end
+while gt get ctHeapN 0 0 bound 1000000000
+k = ctHeapTake
+i = and k 0xffffffff
+j = ulong get ctNext i
+note Skip an entry whose pair has changed since it was added. A removed place points to itself.
+if or ge j n eq j i
+continue
+end
+s = vSlot ulong get ctTok i ulong get ctTok j
+if or eq get vPairK s 0 ne ulong get vPairR s shr k 32
+continue
+end
+put ctTok i get vPairT s
+q = ulong get ctNext j
+put ctNext i uint q
+put ctNext j uint j
+if lt q n
+put ctPrev q uint i
+end
+ctTry i n
+if gt i 0
+ctTry ulong get ctPrev i n
+end
+end
+i = ulong 0
+while lt i n bound 1000000000
+ctPush ulong get ctTok i
+i = ulong get ctNext i
+end
+end
+
+fn ctShort p ulong e ulong to ulong
+note Length of 's 't 're 've 'm 'll 'd at p, or 0
+if ge add p 1 e
+ret 0
+end
+a = get ctIn add p 1
+if or or eq a 115 eq a 116 or eq a 109 eq a 100
+ret 2
+end
+if ge add p 2 e
+ret 0
+end
+b = get ctIn add p 2
+if or and eq a 114 eq b 101 or and eq a 118 eq b 101 and eq a 108 eq b 108
+ret 3
+end
+ret 0
+end
+
+note Add the tokens of plain text, bytes p to e of ctIn. Special-token names in it stay ordinary text.
+fn ctEncode a ulong e ulong to void
+p = a
+while lt p e bound 1000000000
+if eq get ctIn p 39
+k = ctShort p e
+if gt k 0
+ctWord p add p k
+p = add p k
+continue
+end
+end
+ctChar p e
+c = get ctCp 0
+k = ctClass c
+q = add p get ctSize 0
+if eq k 2
+note Every digit stands alone
+ctWord p q
+p = q
+continue
+end
+if eq k 3
+note A plain space joins the word after it, unless that is a number or more space.
+if and eq c 32 lt q e
+ctChar q e
+k = ctClass get ctCp 0
+if lt k 2
+c = 0
+end
+end
+if ne c 0
+m = p
+k = ulong 3
+while lt q e bound 1000000000
+ctChar q e
+k = ctClass get ctCp 0
+if ne k 3
+break
+end
+m = q
+q = add q get ctSize 0
+end
+note A run of spaces leaves its last one for the next word, except before a number or the end.
+if and lt q e and ne k 2 gt m p
+q = m
+end
+ctWord p q
+p = q
+continue
+end
+end
+while lt q e bound 1000000000
+ctChar q e
+if ne ctClass get ctCp 0 k
+break
+end
+q = add q get ctSize 0
+end
+ctWord p q
+p = q
+end
+end
+
+
+note The id of the special token whose name is the first n bytes of ctIn, or 0xffffffff
+fn ctMark n ulong to ulong
+for id ulong get mNum 5 bound 262144
+if ne get vType id 1
+if eq ulong get vLen id n
+a = ulong get vOff id
+same = true
+for i ulong n bound 64
+if ne get vRaw add a i get ctIn i
+same = false
+break
+end
+end
+if same
+ret id
+end
+end
+end
+end
+ret 0xffffffff
+end
+
+global gScore f32 262144
+global gIdx uint 262144
+global gSeed ulong 1
+
+note Keep gIdx[0 .. n) a heap with the largest score on top
+fn gSift ps ulong n ulong to void
+i = ps
+k = get gIdx i
+v = get gScore ulong k
+while lt add mul i 2 1 n bound 64
+c = add mul i 2 1
+if lt add c 1 n
+if gt get gScore ulong get gIdx add c 1 get gScore ulong get gIdx c
+c = add c 1
+end
+end
+if ge v get gScore ulong get gIdx c
+break
+end
+put gIdx i get gIdx c
+i = c
+end
+put gIdx i k
+end
+
+note The next token from the scores in gScore: the best one at temperature 0, otherwise a weighted draw
+fn gPick t f32 share f32 to ulong
+n = get mNum 5
+best = ulong 0
+m = get gScore 0
+for i ulong n bound 16777216
+if gt get gScore i m
+m = get gScore i
+best = i
+end
+end
+if le t bitcast f32 uint 0x00000000
+ret best
+end
+s = add get gSeed 0 0x9e3779b97f4a7c15
+put gSeed 0 s
+z = mul xor s shr s 30 0xbf58476d1ce4e5b9
+z = mul xor z shr z 27 0x94d049bb133111eb
+z = xor z shr z 31
+draw = mul f64 shr z 11 bitcast f64 ulong 0x3ca0000000000000
+sum = bitcast f64 ulong 0x0000000000000000
+for i ulong n bound 16777216
+y = div sub get gScore i m t
+if lt y bitcast f32 uint 0xc2a00000
+y = bitcast f32 uint 0xc2a00000
+end
+p = ePow f64 y
+put gScore i f32 p
+sum = add sum p
+end
+if ge share bitcast f32 uint 0x3f800000
+r = mul draw sum
+for i ulong n bound 16777216
+r = sub r f64 get gScore i
+if lt r bitcast f64 ulong 0x0000000000000000
+ret i
+end
+end
+ret best
+end
+note Keep the likeliest tokens until together they pass top_p of the whole, then draw among them.
+for i ulong n bound 16777216
+put gIdx i uint i
+end
+i = div n 2
+while gt i 0 bound 16777216
+i = sub i 1
+gSift i n
+end
+goal = mul sum f64 share
+acc = bitcast f64 ulong 0x0000000000000000
+k = n
+while and gt k 1 lt acc goal bound 16777216
+x = get gIdx 0
+acc = add acc f64 get gScore ulong x
+k = sub k 1
+put gIdx 0 get gIdx k
+put gIdx k x
+gSift 0 k
+end
+r = mul draw acc
+i = n
+while gt i k bound 16777216
+i = sub i 1
+r = sub r f64 get gScore ulong get gIdx i
+if lt r bitcast f64 ulong 0x0000000000000000
+ret ulong get gIdx i
+end
+end
+ret best
+end
+

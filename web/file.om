@@ -1,0 +1,668 @@
+note SPDX-License-Identifier: MIT
+note Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
+note The browser format takes fractions by their bits. Here that means:
+note   0x3727c5ac is 0.00001
+note   0x461c4000 is 10000.0
+note   0x0000000000000000 is 0.0
+note   0x4000000000000000 is 2.0
+note   0x3fe62e42fefa39ef is 0.6931471805599453
+note   0x3ff0000000000000 is 1.0
+note   0x4040000000000000 is 32.0
+note   0x3fe45f306dc9c883 is 0.6366197723675814
+note   0x3fe0000000000000 is 0.5
+note   0x3ff921fb54400000 is 1.5707963267341256
+note   0x3dd0b4611a626331 is 0.00000000006077100506506192
+note Reads the front part of a GGUF version 3 file: settings, vocabulary, merge rules and where each tensor lies.
+note The page puts the first bytes of the file in gIn and calls mOpen. Memory is fixed, so there are no allocations.
+
+global gIn uchar 8388608
+global gAt ulong 1
+global gEnd ulong 1
+global gErr ulong 1
+
+note layers, width, feed-forward width, heads, key heads, vocabulary, context, end token, first token
+global mNum ulong 9
+global mFlt f32 2
+
+note For each of 9 slots a layer, then embedding, last norm and output: type, file offset, bytes, columns, rows
+global tKind ulong 2570
+global tOff ulong 2570
+global tSize ulong 2570
+global tCols ulong 2570
+global tRows ulong 2570
+
+global vRaw uchar 4194304
+global vOff uint 262144
+global vLen uint 262144
+global vType uchar 262144
+global vHash uint 524288
+global vPairK ulong 524288
+global vPairR uint 524288
+global vPairT uint 524288
+global vBack short 512
+global vEnd ulong 1
+
+text kT "general.architecture|tokenizer.ggml.pre|llama.block_count|llama.embedding_length|llama.feed_forward_length|llama.attention.head_count|llama.attention.head_count_kv|*|llama.context_length|tokenizer.ggml.eos_token_id|tokenizer.ggml.bos_token_id|llama.attention.layer_norm_rms_epsilon|llama.rope.freq_base|general.alignment|tokenizer.ggml.tokens|tokenizer.ggml.token_type|tokenizer.ggml.merges|llama|smollm|token_embd.weight|output_norm.weight|output.weight|attn_norm.weight|attn_q.weight|attn_k.weight|attn_v.weight|attn_output.weight|ffn_norm.weight|ffn_gate.weight|ffn_up.weight|ffn_down.weight|"
+
+note gErr: 1 not GGUF 3, 2 cut short, 3 another architecture, 4 another tokenizer, 5 a bad value, 6 something missing,
+note 7 a shape this program does not run, 8 a weight type this program does not read, 9 too large
+fn gBad e ulong to void
+if eq get gErr 0 0
+put gErr 0 e
+end
+end
+
+fn gUn n ulong to ulong
+p = get gAt 0
+if gt n sub get gEnd 0 p
+gBad 2
+ret 0
+end
+v = ulong 0
+for i ulong n bound 8
+v = or v shl ulong get gIn add p i mul i 8
+end
+put gAt 0 add p n
+ret v
+end
+
+note Step over a string and give its length; gAt is then just behind it.
+fn gStr to ulong
+n = gUn 8
+p = get gAt 0
+if gt n sub get gEnd 0 p
+gBad 2
+ret 0
+end
+put gAt 0 add p n
+ret n
+end
+
+note The place in kT of the n bytes that end at gAt - back, or 99
+fn kFind n ulong to ulong
+a = sub get gAt 0 n
+k = ulong 0
+i = ulong 0
+same = true
+for j ulong len kT bound 4096
+c = get kT j
+if eq c 124
+if same
+if eq i n
+ret k
+end
+end
+k = add k 1
+i = 0
+same = true
+continue
+end
+if ge i n
+same = false
+else
+if ne c get gIn add a i
+same = false
+end
+end
+i = add i 1
+end
+ret 99
+end
+
+fn gWidth t ulong to ulong
+if or le t 1 eq t 7
+ret 1
+end
+if le t 3
+ret 2
+end
+if le t 6
+ret 4
+end
+if and ge t 10 le t 12
+ret 8
+end
+gBad 5
+ret 0
+end
+
+fn gSkip t ulong to void
+if eq t 8
+k = gStr
+ret
+end
+if ne t 9
+k = gUn gWidth t
+ret
+end
+e = gUn 4
+n = gUn 8
+if eq e 8
+for i ulong n bound 100000000
+k = gStr
+if ne get gErr 0 0
+ret
+end
+end
+ret
+end
+w = gWidth e
+if gt n 16777216
+gBad 2
+ret
+end
+if gt mul n w sub get gEnd 0 get gAt 0
+gBad 2
+ret
+end
+put gAt 0 add get gAt 0 mul n w
+end
+
+fn vHashAt a ulong n ulong to ulong
+h = ulong 2166136261
+for i ulong n bound 1000000
+h = and mul xor h ulong get vRaw add a i 16777619 0xffffffff
+end
+ret and xor h shr h 15 524287
+end
+
+note The ordinary token whose bytes are vRaw[a .. a + n), or 0xffffffff
+fn vFind a ulong n ulong to ulong
+h = vHashAt a n
+for z ulong 524288 bound 524288
+c = ulong get vHash h
+if eq c 0
+ret 0xffffffff
+end
+id = sub c 1
+if eq ulong get vLen id n
+b = ulong get vOff id
+same = true
+for i ulong n bound 1000000
+if ne get vRaw add a i get vRaw add b i
+same = false
+break
+end
+end
+if same
+ret id
+end
+end
+h = and add h 1 524287
+end
+ret 0xffffffff
+end
+
+note Where the pair of tokens a and b is in the table, or the free place for it
+fn vSlot a ulong b ulong to ulong
+key = add or shl a 32 b 1
+h = and xor mul and key 0xffffffff 2654435761 shr key 21 524287
+for z ulong 524288 bound 524288
+k = get vPairK h
+if or eq k 0 eq k key
+ret h
+end
+h = and add h 1 524287
+end
+gBad 9
+ret 0
+end
+
+fn vTokens to void
+e = gUn 4
+n = gUn 8
+if or ne e 8 gt n 262144
+gBad 9
+ret
+end
+put mNum 5 n
+note GPT-2 writes each byte as a printable letter; vBack turns the letter's number back into the byte.
+for i ulong 512
+put vBack i -1
+end
+m = ulong 0
+for b ulong 256
+if or or and ge b 33 le b 126 and ge b 161 le b 172 ge b 174
+put vBack b short b
+else
+put vBack add 256 m short b
+m = add m 1
+end
+end
+ps = ulong 0
+for id ulong n bound 262144
+m = gStr
+if ne get gErr 0 0
+ret
+end
+if gt add ps add m 65536 4194304
+gBad 9
+ret
+end
+a = sub get gAt 0 m
+for j ulong m bound 8388608
+put vRaw add ps j get gIn add a j
+end
+put vOff id uint ps
+put vLen id uint m
+ps = add ps m
+end
+put vEnd 0 ps
+end
+
+fn vTypes to void
+e = gUn 4
+n = gUn 8
+if or ne e 5 ne n get mNum 5
+gBad 5
+ret
+end
+for i ulong n bound 262144
+put vType i uchar and gUn 4 255
+end
+for i ulong 524288 bound 524288
+put vHash i 0
+put vPairK i 0
+end
+note Ordinary tokens turn into their real bytes, in place, because those are never longer.
+for id ulong n bound 262144
+if eq get vType id 1
+a = ulong get vOff id
+m = ulong get vLen id
+w = a
+i = ulong 0
+while lt i m bound 8388608
+c = ulong get vRaw add a i
+i = add i 1
+if ge c 128
+if ge i m
+gBad 5
+ret
+end
+c = or shl and c 31 6 and ulong get vRaw add a i 63
+i = add i 1
+end
+v = short -1
+if lt c 512
+v = get vBack c
+end
+if lt v 0
+gBad 5
+ret
+end
+put vRaw w uchar v
+w = add w 1
+end
+m = sub w a
+put vLen id uint m
+if eq vFind a m 0xffffffff
+s = vHashAt a m
+while ne get vHash s 0 bound 524288
+s = and add s 1 524287
+end
+put vHash s uint add id 1
+end
+end
+end
+end
+
+fn vMerges to void
+e = gUn 4
+n = gUn 8
+if or ne e 8 gt n 400000
+gBad 9
+ret
+end
+ps = add get vEnd 0 1024
+for r ulong n bound 400000
+m = gStr
+if gt m 30000
+gBad 5
+end
+if ne get gErr 0 0
+ret
+end
+note The two halves are letters with one space between them; a letter is never a plain space.
+p = sub get gAt 0 m
+la = ulong 0
+i = ulong 0
+w = ps
+while lt i m bound 30000
+c = ulong get gIn add p i
+i = add i 1
+if eq c 32
+la = sub w ps
+continue
+end
+if ge c 128
+c = or shl and c 31 6 and ulong get gIn add p i 63
+i = add i 1
+end
+v = short -1
+if lt c 512
+v = get vBack c
+end
+if lt v 0
+gBad 5
+ret
+end
+put vRaw w uchar v
+w = add w 1
+end
+n2 = sub w ps
+a = vFind ps la
+b = vFind add ps la sub n2 la
+t = vFind ps n2
+if and and ne a 0xffffffff ne b 0xffffffff ne t 0xffffffff
+s = vSlot a b
+if eq get vPairK s 0
+put vPairK s add or shl a 32 b 1
+put vPairR s uint r
+put vPairT s uint t
+end
+end
+end
+end
+
+note The settings; the result is the alignment of the tensors.
+fn mKeys n ulong to ulong
+al = ulong 32
+seen = ulong 0
+for i ulong n bound 65536
+m = gStr
+k = kFind m
+t = gUn 4
+if ne get gErr 0 0
+ret 1
+end
+if le k 1
+m = gStr
+if ne kFind m add k 17
+gBad add k 3
+end
+seen = add seen 1
+continue
+end
+if and ge k 14 le k 16
+if ne t 9
+gBad 5
+ret 1
+end
+if eq k 14
+vTokens
+end
+if eq k 15
+vTypes
+end
+if eq k 16
+vMerges
+end
+seen = add seen 1
+continue
+end
+if or eq k 11 eq k 12
+if ne t 6
+gBad 5
+ret 1
+end
+put mFlt sub k 11 bitcast f32 uint gUn 4
+continue
+end
+if le k 13
+if or eq t 6 or eq t 8 eq t 9
+gBad 5
+ret 1
+end
+v = gUn gWidth t
+if eq k 13
+al = v
+else
+put mNum sub k 2 v
+end
+continue
+end
+gSkip t
+end
+if ne seen 5
+gBad 6
+end
+ret al
+end
+
+note Open the first n bytes of a model file. True when the page can go on to load the tensors.
+fn mOpen n ulong size ulong to bool
+put gAt 0 0
+put gEnd 0 n
+put gErr 0 0
+for i ulong 9
+put mNum i 0
+end
+put mFlt 0 bitcast f32 uint 0x3727c5ac
+put mFlt 1 bitcast f32 uint 0x461c4000
+for i ulong 2570
+put tKind i 99
+put tCols i 0
+put tRows i 0
+end
+if ne gUn 8 0x346554747
+gBad 1
+ret false
+end
+nt = gUn 8
+nk = gUn 8
+if or gt nt 2570 gt nk 65536
+gBad 5
+ret false
+end
+al = mKeys nk
+if ne get gErr 0 0
+ret false
+end
+if eq get mNum 4 0
+put mNum 4 get mNum 3
+end
+for i ulong 7
+if eq get mNum i 0
+gBad 6
+ret false
+end
+end
+la = get mNum 0
+di = get mNum 1
+ff = get mNum 2
+hs = get mNum 3
+kv = get mNum 4
+if or gt la 256 or gt di 8192 or gt ff 65536 or eq al 0 gt al 65536
+gBad 5
+ret false
+end
+if or ne mul hs 64 di or ne rem ff 64 0 ne rem hs kv 0
+gBad 7
+ret false
+end
+for q ulong nt bound 2570
+m = gStr
+k = kFind m
+s = ulong 9999
+if and ge k 19 le k 21
+s = add mul la 9 sub k 19
+end
+if gt m 8
+note blk.12.attn_q.weight: find the number and the name behind it
+p = sub get gAt 0 m
+e = add p m
+if eq get gIn add p 3 46
+p = add p 4
+l = ulong 0
+while lt p e bound 12
+c = ulong get gIn p
+p = add p 1
+if or lt c 48 gt c 57
+break
+end
+l = add mul l 10 sub c 48
+end
+k = kFind sub e p
+if and lt l la and ge k 22 le k 30
+s = add mul l 9 sub k 22
+end
+end
+end
+nd = gUn 4
+if or eq nd 0 gt nd 4
+gBad 5
+ret false
+end
+co = gUn 8
+ro = ulong 1
+for i ulong sub nd 1 bound 3
+d = gUn 8
+if gt d 1048576
+gBad 5
+ret false
+end
+ro = mul ro d
+end
+t = gUn 4
+o = gUn 8
+if ne get gErr 0 0
+ret false
+end
+if eq s 9999
+continue
+end
+if or gt co 1048576 gt ro 1048576
+gBad 5
+ret false
+end
+note Bytes for each 64 weights
+b = ulong 0
+if eq t 0
+b = 256
+end
+if eq t 1
+b = 128
+end
+if eq t 2
+b = 36
+end
+if eq t 3
+b = 40
+end
+if eq t 8
+b = 68
+end
+if eq b 0
+gBad 8
+ret false
+end
+if ne rem co 64 0
+gBad 7
+ret false
+end
+put tKind s t
+put tOff s o
+put tSize s mul mul div co 64 ro b
+put tCols s co
+put tRows s ro
+end
+base = mul div sub add get gAt 0 al 1 al al
+top = mul la 9
+if eq get tKind add top 2 99
+note The output uses the embedding when it has no weights of its own.
+put tCols add top 2 di
+put tRows add top 2 get mNum 5
+end
+for s ulong add top 3 bound 2570
+j = rem s 9
+c = di
+r = ulong 1
+if lt s top
+if or eq j 1 eq j 4
+r = di
+end
+if or eq j 2 eq j 3
+r = mul kv 64
+end
+if or eq j 6 eq j 7
+r = ff
+end
+if eq j 8
+c = ff
+r = di
+end
+else
+if ne sub s top 1
+r = get mNum 5
+end
+end
+if or ne get tCols s c ne get tRows s r
+gBad 6
+ret false
+end
+if ne get tKind s 99
+if gt get tOff s size
+gBad 2
+ret false
+end
+put tOff s add base get tOff s
+if gt add get tOff s get tSize s size
+gBad 2
+ret false
+end
+end
+end
+ret true
+end
+
+note Turning angles for n positions: cosine and sine for each of the 32 pairs of a head
+global rCs f32 524288
+fn mRope n ulong to void
+ln = bitcast f64 ulong 0x0000000000000000
+v = f64 get mFlt 1
+while gt v bitcast f64 ulong 0x4000000000000000 bound 1100
+v = div v bitcast f64 ulong 0x4000000000000000
+ln = add ln bitcast f64 ulong 0x3fe62e42fefa39ef
+end
+z = div sub v bitcast f64 ulong 0x3ff0000000000000 add v bitcast f64 ulong 0x3ff0000000000000
+t = z
+s = bitcast f64 ulong 0x0000000000000000
+for i ulong 40
+s = add s div t f64 add mul i 2 1
+t = mul t mul z z
+end
+ln = add ln mul bitcast f64 ulong 0x4000000000000000 s
+for k ulong 32
+fr = ePow neg div mul ln f64 k bitcast f64 ulong 0x4040000000000000
+for p ulong n bound 8192
+x = mul f64 p fr
+q = ulong add mul x bitcast f64 ulong 0x3fe45f306dc9c883 bitcast f64 ulong 0x3fe0000000000000
+r = sub sub x mul f64 q bitcast f64 ulong 0x3ff921fb54400000 mul f64 q bitcast f64 ulong 0x3dd0b4611a626331
+r2 = mul r r
+c = bitcast f64 ulong 0x3ff0000000000000
+s = r
+tc = bitcast f64 ulong 0x3ff0000000000000
+ts = r
+for i ulong 10
+j = f64 mul add i 1 2
+tc = neg div mul tc r2 mul j sub j bitcast f64 ulong 0x3ff0000000000000
+ts = neg div mul ts r2 mul j add j bitcast f64 ulong 0x3ff0000000000000
+c = add c tc
+s = add s ts
+end
+m = and q 3
+if or eq m 1 eq m 3
+t = c
+c = neg s
+s = t
+end
+if ge m 2
+c = neg c
+s = neg s
+end
+o = mul add mul p 32 k 2
+put rCs o f32 c
+put rCs add o 1 f32 s
+end
+end
+end
