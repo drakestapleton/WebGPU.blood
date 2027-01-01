@@ -1,6 +1,6 @@
-<p align="center">
-  <img src="media/brand/banner.webp" alt="WebGPU.blood: an electrified blood drop with a blue Omega core. A language model in your browser, compiled by Omega." width="100%">
-</p>
+<p align="center"><picture><source media="(prefers-color-scheme: light)" srcset="media/hub/head-webgpu-light.webp"><source media="(prefers-color-scheme: dark)" srcset="media/hub/head-webgpu.webp"><img src="media/hub/head-webgpu.webp" width="100%" alt="WebGPU.blood: A language model in your browser, compiled by Omega. Its drop hops on a chip."></picture></p>
+
+<p align="center"><a href="https://github.com/drakestapleton/cuda.blood">CUDA</a> &nbsp;·&nbsp; <a href="https://github.com/drakestapleton/AMD.blood">AMD</a> &nbsp;·&nbsp; <a href="https://github.com/drakestapleton/Intel.blood">Intel</a> &nbsp;·&nbsp; <a href="https://github.com/drakestapleton/Apple.blood">Apple</a> &nbsp;·&nbsp; <a href="https://github.com/drakestapleton/ARM.blood">ARM</a> &nbsp;·&nbsp; <a href="https://github.com/drakestapleton/x86.blood">x86</a> &nbsp;·&nbsp; <a href="https://github.com/drakestapleton/SPIR.blood">SPIR</a> &nbsp;·&nbsp; <b>WebGPU</b><br><a href="https://github.com/drakestapleton">All my projects</a></p>
 <p align="center">
   <img src="media/brand/badge-license.png" alt="License: MIT" height="28">
   <a href="https://github.com/drakestapleton/omega-mv"><img src="media/brand/badge-compiler.png" alt="Compiler: Omega 2.1.7" height="28"></a>
@@ -77,7 +77,7 @@ Other jobs kept the GPU busy during these runs. There it wrote about one token p
 
 The first three become `blood.wasm`. Browsers only take JavaScript for the last step to the GPU, so `blood.js` does that part. It runs the SmolLM2 family; other GGUF files are refused with a plain message.
 
-To write `kernels/` again from Omega source:
+To write `kernels/` again from Omegese source:
 
 ```sh
 git clone https://github.com/drakestapleton/omega-mv
@@ -91,7 +91,7 @@ OMEGA=$PWD/omega-mv sh emit/build.sh
 
 ```mermaid
 flowchart LR
-  E["Engine in Omega"] --> O(["omc<br/>Omega compiler"])
+  E["Engine in Omegese"] --> O(["omc<br/>Omega compiler"])
   O --> W["blood.wasm, 51 KB"]
   W --> P["web page"]
   G["GGUF model file"] --> P
