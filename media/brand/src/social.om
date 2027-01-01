@@ -14,7 +14,7 @@ fn main to int
   init_all_fonts
   reset_clip
   set_shear 0 0
-  paint_night 1920 960 long 70 long 46 long 1000 long 3
+  paint_night 1920 960 long 207 long 0 long 1200 long 3
   paint_pool 1920 20
   paint_drip 58 18 330 960
   paint_drip 150 10 150 960
@@ -42,6 +42,10 @@ fn main to int
   sb_str view t_blood
   w_bl = long measure_sbuf F_SLAM_XL
   tx = sub 1262 div add w_om w_bl 2
+  note A long name stays inside the card.
+  if gt add tx add w_om w_bl 1840
+    tx = sub 1840 add w_om w_bl
+  end
   set_pen 6 8 11 255
   draw_text F_SLAM_XL view t_omega add tx 9 529 0
   set_pen 168 255 0 255
