@@ -1,0 +1,33 @@
+note SPDX-License-Identifier: MIT
+note Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
+note Atlas at the direction of Drake Stapleton
+note Writes every WGSL kernel gpu/tile/emit_wgsl.om can emit, each after a marker line.
+
+global dp_buf uchar 131072
+text dp_mark "\n//===OP\n"
+text dp_chips "seed/ng/target/chips.tsv"
+text dp_chip "intel-xe2"
+
+fn main to int
+  tdInitAll
+  if ne ccLoadChipsFast dp_chips len dp_chips 0
+    ret 1
+  end
+  cid = ctFindChip dp_chip len dp_chip
+  op = ulong 1
+  while le op 20 bound 20
+    if eq twEmitToBuf cid op 0 TB_OK
+      nb = get tw_len 0
+      if gt nb 131072
+        ret 2
+      end
+      for i ulong nb bound 131072
+        put dp_buf i twBufGet i
+      end
+      ctWriteAll 1 dp_mark
+      k = write 1 dp_buf 0 nb
+    end
+    op = add op 1
+  end
+  ret 0
+end

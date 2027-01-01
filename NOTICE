@@ -1,0 +1,7 @@
+WebGPU.blood
+Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
+License: MIT (see LICENSE).
+
+kernels/ are written by the Omega compiler (omega-mv gpu/tile/emit_wgsl.om, MIT).
+render/ and media/brand/src/ draw this page's art in Omega. They come from
+CUDA.blood by the same author, under the same license.
